@@ -1,0 +1,223 @@
+#!/bin/bash
+###############################################################################
+# brainprobe-prep - BrainProbe v3 preprocessing in one command:
+#   T1 -> modulated grey matter in MNI152 2 mm (t1fslprep.sh)
+#   resting-state BOLD -> preprocessed 4-D series in MNI 3 mm (rsfmri_batch.sh)
+# The two pipelines run exactly as they did for BrainProbe v3; this wrapper only
+# arranges the inputs, runs them, and collects the outputs.
+###############################################################################
+set -uo pipefail
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+ROOT="$(dirname "$HERE")"
+VERSION="$(cat "$ROOT/VERSION" 2>/dev/null || echo unknown)"
+T1P="$ROOT/pipelines/t1/t1fslprep.sh"
+RSB="$ROOT/pipelines/rest/rsfmri_batch.sh"
+
+usage() {
+cat <<EOF
+brainprobe-prep $VERSION - BrainProbe v3 T1 + resting-state fMRI preprocessing
+
+USAGE
+  brainprobe-prep [options] <input_dir> <output_dir>
+
+INPUT (detected automatically)
+  BIDS dataset   sub-<label>[/ses-<label>]/anat/*_T1w.nii[.gz]
+                 sub-<label>[/ses-<label>]/func/*task-rest*_bold.nii[.gz] (+ .json)
+                 subject ID = sub-<label> or sub-<label>_ses-<label>
+  v3 layout      T1Img/<ID>/<ID>.nii[.gz]
+                 FunImg/<ID>/<ID>_resting.nii[.gz] + <ID>_resting.json
+                 (make it from DICOM with: brainprobe-dcm2nii)
+
+OPTIONS
+  --t1-only               run the T1 pipeline only
+  --rest-only             run the resting-state pipeline only
+  --participant LIST      comma-separated IDs or BIDS labels to process (default: all)
+  -j, --jobs N            subjects in parallel (default: from CPU cores and free RAM)
+  --stage DIR             fast local scratch folder (default: <output_dir>/.stage)
+  -n, --dry-run           show what would be processed
+  --skip-preflight        do not run brainprobe-preflight first
+  --version, -h, --help
+
+OUTPUT
+  <output_dir>/T1/<ID>/<ID>_mwc1_GM.nii.gz      grey matter used by the v3 GM model
+                       <ID>_mwc2_WM, _mwc3_CSF, _wc?, _c?, _wT1, _warpcoeff, QC/
+  <output_dir>/Rest/<ID>/<ID>_preproc_bold_mni.nii.gz   preprocessed BOLD (MNI 3 mm)
+                       <ID>_confounds.txt, _motion.par, _QC_summary.txt, _rsfslprep.log, QC/
+  <output_dir>/brainprobe_prep_summary.tsv      one line per subject
+  <output_dir>/brainprobe_prep_provenance.txt   versions and settings of this run
+  <output_dir>/inputs/                          staged copies of the inputs (needed to resume)
+Re-running the same command resumes: finished subjects are skipped.
+EOF
+}
+
+ARGS="$*"
+DO_T1=1; DO_RS=1; JOBS=""; PARTS=""; STAGE=""; DRY=0; PF=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --t1-only) DO_RS=0;;
+    --rest-only) DO_T1=0;;
+    --participant|--participant-label) PARTS="${2:?}"; shift;;
+    -j|--jobs) JOBS="${2:?}"; shift;;
+    --stage) STAGE="${2:?}"; shift;;
+    -n|--dry-run) DRY=1;;
+    --skip-preflight) PF=0;;
+    --version) echo "brainprobe-preproc $VERSION"; exit 0;;
+    -h|--help) usage; exit 0;;
+    -*) echo "unknown option: $1" >&2; usage >&2; exit 1;;
+    *) break;;
+  esac
+  shift
+done
+[ $# -eq 2 ] || { usage >&2; exit 1; }
+[ "$DO_T1$DO_RS" = "00" ] && { echo "ERROR: --t1-only and --rest-only together" >&2; exit 1; }
+case "$1$2$STAGE" in *" "*) echo "ERROR: no spaces allowed in paths (FSL scripts break on them)" >&2; exit 1;; esac
+IN="$(readlink -f "$1")"; OUT="$(readlink -m "$2")"
+[ -d "$IN" ] || { echo "ERROR: input folder not found: $1" >&2; exit 1; }
+STAGE="${STAGE:-$OUT/.stage}"
+
+if [ -z "$JOBS" ]; then
+  cores="$(nproc 2>/dev/null || echo 1)"
+  mem="$(awk '/MemAvailable/{printf "%d", $2/1048576}' /proc/meminfo 2>/dev/null || echo 4)"
+  JOBS=$(( mem / 4 )); [ "$JOBS" -gt "$cores" ] && JOBS="$cores"; [ "$JOBS" -lt 1 ] && JOBS=1
+fi
+
+wanted() {  # $1 = subject ID; true if no --participant filter or the ID/label is listed
+  [ -z "$PARTS" ] && return 0
+  local p; IFS=',' read -ra P <<< "$PARTS"
+  for p in "${P[@]}"; do [ "$1" = "$p" ] || [ "$1" = "sub-$p" ] || [[ "$1" == "sub-${p#sub-}_ses-"* ]] && return 0; done
+  return 1
+}
+link_or_copy() { ln -f "$1" "$2" 2>/dev/null || cp -f "$1" "$2"; }
+
+# ---------------------------------------------------------------------------
+# 1. stage the inputs as  inputs/T1Img/<ID>/...  and  inputs/FunImg/<ID>/...
+# ---------------------------------------------------------------------------
+STG="$OUT/inputs"; nT1=0; nRS=0; declare -a NOTES=()
+stage_file() {  # src dst
+  [ -f "$2" ] && cmp -s "$1" "$2" && return 0
+  [ "$DRY" = 1 ] && return 0
+  mkdir -p "$(dirname "$2")"; cp -f "$1" "$2"
+}
+ext_of() { case "$1" in *.nii.gz) echo .nii.gz;; *.nii) echo .nii;; esac; }
+
+if [ -d "$IN/T1Img" ] || [ -d "$IN/FunImg" ]; then
+  LAYOUT="v3"
+  for d in T1Img FunImg; do
+    [ -d "$IN/$d" ] || continue
+    for s in "$IN/$d"/*/; do
+      id="$(basename "$s")"; wanted "$id" || continue
+      while IFS= read -r f; do
+        stage_file "$f" "$STG/$d/$id/$(basename "$f")"
+      done < <(find "$s" -maxdepth 1 -type f \( -name '*.nii' -o -name '*.nii.gz' -o -name '*.json' \) \
+                 ! -name '*_mwc?_*' ! -name '*_wc?_*' ! -name '*_c?_*' ! -name '*_wT1.*' ! -name '*_warpcoeff.*' \
+                 ! -name '*_preproc_bold_mni*' | sort)
+      [ "$d" = T1Img ] && nT1=$((nT1+1)) || nRS=$((nRS+1))
+    done
+  done
+elif compgen -G "$IN/sub-*" >/dev/null; then
+  LAYOUT="BIDS"
+  for s in "$IN"/sub-*/; do
+    sub="$(basename "$s")"
+    sess=(); for x in "$s"ses-*/; do [ -d "$x" ] && sess+=("$(basename "$x")"); done
+    [ ${#sess[@]} -eq 0 ] && sess=("")
+    for ses in "${sess[@]}"; do
+      id="$sub${ses:+_$ses}"; base="$s${ses:+$ses/}"
+      wanted "$id" || continue
+      mapfile -t T1S < <(ls "$base"anat/*_T1w.nii.gz "$base"anat/*_T1w.nii 2>/dev/null | sort)
+      mapfile -t BOS < <(ls "$base"func/*task-rest*_bold.nii.gz "$base"func/*task-rest*_bold.nii 2>/dev/null | sort)
+      if [ ${#T1S[@]} -gt 0 ]; then
+        [ ${#T1S[@]} -gt 1 ] && NOTES+=("$id: ${#T1S[@]} T1w images, used $(basename "${T1S[0]}")")
+        stage_file "${T1S[0]}" "$STG/T1Img/$id/$id$(ext_of "${T1S[0]}")"; nT1=$((nT1+1))
+      fi
+      if [ ${#BOS[@]} -gt 0 ]; then
+        [ ${#T1S[@]} -eq 0 ] && { NOTES+=("$id: resting-state BOLD without a T1w image, skipped"); continue; }
+        [ ${#BOS[@]} -gt 1 ] && NOTES+=("$id: ${#BOS[@]} resting-state runs, used $(basename "${BOS[0]}")")
+        b="${BOS[0]}"; stage_file "$b" "$STG/FunImg/$id/${id}_resting$(ext_of "$b")"
+        j="${b%.nii.gz}"; j="${j%.nii}.json"
+        if [ ! -f "$j" ]; then  # BIDS inheritance: dataset-level sidecar
+          task="$(basename "$b" | grep -oE 'task-[A-Za-z0-9]+')"
+          j="$(ls "$IN/${task}_bold.json" "$IN"/*"${task}"*_bold.json 2>/dev/null | head -1)"
+        fi
+        if [ -n "$j" ] && [ -f "$j" ]; then stage_file "$j" "$STG/FunImg/$id/${id}_resting.json"
+        else NOTES+=("$id: no BOLD .json sidecar: TR from the header, slice timing skipped"); fi
+        nRS=$((nRS+1))
+      fi
+    done
+  done
+else
+  echo "ERROR: $IN is neither a BIDS dataset (sub-*) nor a v3 layout (T1Img/, FunImg/)" >&2; exit 1
+fi
+
+echo "brainprobe-prep $VERSION | input $LAYOUT: $IN | output: $OUT"
+echo "subjects: $nT1 with T1, $nRS with resting-state BOLD | jobs=$JOBS | stage=$STAGE"
+for n in "${NOTES[@]}"; do echo "  note: $n"; done
+if [ "$DRY" = 1 ]; then
+  echo "dry run: nothing processed"; exit 0
+fi
+[ "$PF" = 1 ] && { "$HERE/brainprobe-preflight" || { echo "ERROR: preflight failed (use --skip-preflight to override)" >&2; exit 1; }; }
+mkdir -p "$OUT" "$STAGE"
+
+# provenance
+{
+  echo "brainprobe-preproc $VERSION"
+  echo "date $(date '+%F %T %Z')"
+  echo "command brainprobe-prep $ARGS"
+  echo "input $IN ($LAYOUT)  jobs $JOBS"
+  echo "FSL $(cat "$FSLDIR/etc/fslversion" 2>/dev/null)  FSLDIR $FSLDIR"
+  python3 -c "import sys,numpy,nibabel;print('python',sys.version.split()[0],'numpy',numpy.__version__,'nibabel',nibabel.__version__)" 2>/dev/null
+  echo "OPENBLAS_CORETYPE ${OPENBLAS_CORETYPE:-unset}"
+  [ -f /opt/brainprobe/IMAGE_MANIFEST.txt ] && head -7 /opt/brainprobe/IMAGE_MANIFEST.txt | sed 's/^/image: /'
+  echo "sha256:"; (cd "$ROOT" && sha256sum pipelines/t1/t1fslprep.sh pipelines/rest/*.sh pipelines/rest/acompcor.py)
+  for n in "${NOTES[@]}"; do echo "note: $n"; done
+} > "$OUT/brainprobe_prep_provenance.txt"
+
+# ---------------------------------------------------------------------------
+# 2. T1 pipeline -> OUT/T1/<ID>/
+# ---------------------------------------------------------------------------
+rc=0
+if [ "$DO_T1" = 1 ] && [ -d "$STG/T1Img" ]; then
+  echo "=== T1 pipeline ($(date '+%F %T')) ==="
+  bash "$T1P" -s "$STAGE/t1" -o "$OUT/T1" -j "$JOBS" "$STG/T1Img" || rc=1
+fi
+
+# ---------------------------------------------------------------------------
+# 3. resting-state pipeline (writes beside the staged BOLD) -> OUT/Rest/<ID>/
+# ---------------------------------------------------------------------------
+if [ "$DO_RS" = 1 ] && [ -d "$STG/FunImg" ]; then
+  echo "=== resting-state pipeline ($(date '+%F %T')) ==="
+  STAGE_ROOT="$STAGE/rest" bash "$RSB" "$STG/FunImg" "$STG/T1Img" "$JOBS" || rc=1
+  while IFS= read -r f; do
+    d="$(dirname "$f")"; p="$(basename "$f" _preproc_bold_mni.nii.gz)"; id="$(basename "$d")"
+    o="$OUT/Rest/$id"; mkdir -p "$o/QC"
+    for suf in _preproc_bold_mni.nii.gz _confounds.txt _motion.par _QC_summary.txt _rsfslprep.log; do
+      [ -f "$d/$p$suf" ] && link_or_copy "$d/$p$suf" "$o/$id$suf"
+    done
+    for q in "$d"/QC/"$p"_*; do [ -f "$q" ] && link_or_copy "$q" "$o/QC/$id${q##*/$p}"; done
+  done < <(find "$STG/FunImg" -name '*_preproc_bold_mni.nii.gz' | sort)
+fi
+
+# ---------------------------------------------------------------------------
+# 4. summary
+# ---------------------------------------------------------------------------
+S="$OUT/brainprobe_prep_summary.tsv"
+echo -e "ID\tT1_mwc1_GM\tRest_preproc_bold\tTR_s\tslice_timing\tmean_FD_mm\tmax_FD_mm" > "$S"
+ids="$(find "$STG/T1Img" "$STG/FunImg" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort -u)"
+for id in $ids; do
+  t1="-"; [ -d "$STG/T1Img/$id" ] && { t1="missing"; compgen -G "$OUT/T1/*/${id}*_mwc1_GM.nii.gz" >/dev/null && t1="ok"; }
+  rs="-"; tr="-"; st="-"; mf="-"; xf="-"
+  if [ -d "$STG/FunImg/$id" ]; then
+    rs="missing"; q="$OUT/Rest/$id/${id}_QC_summary.txt"
+    [ -f "$OUT/Rest/$id/${id}_preproc_bold_mni.nii.gz" ] && rs="ok"
+    if [ -f "$q" ]; then
+      g() { grep -E "^$1" "$q" | head -1 | sed -E 's/^[^:]*: *//; s/ +$//'; }
+      tr="$(g TR_s)"; st="$(g slice_timing)"; mf="$(g mean_FD_mm)"; xf="$(g max_FD_mm)"
+    fi
+  fi
+  echo -e "$id\t$t1\t$rs\t$tr\t$st\t$mf\t$xf" >> "$S"
+done
+nok1=$(awk -F'\t' 'NR>1 && $2=="ok"' "$S" | wc -l); nok2=$(awk -F'\t' 'NR>1 && $3=="ok"' "$S" | wc -l)
+nm=$(awk -F'\t' 'NR>1 && ($2=="missing" || $3=="missing")' "$S" | wc -l)
+echo "=== done ($(date '+%F %T')): T1 ok $nok1, rest ok $nok2, subjects with a missing output $nm"
+echo "summary: $S"
+[ "$nm" -gt 0 ] && rc=1
+exit $rc

@@ -1,0 +1,35 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below, and cite FSL (Jenkinson et al., NeuroImage 2012)."
+title: "brainprobe-preproc: BrainProbe v3 T1 and resting-state fMRI preprocessing"
+version: 3.1.0
+authors:
+  - family-names: Yang
+    given-names: Albert
+repository-code: "https://github.com/accyang/brainprobe-preproc"
+license: PolyForm-Noncommercial-1.0.0
+keywords:
+  - MRI
+  - preprocessing
+  - FSL
+  - resting-state fMRI
+  - voxel-based morphometry
+  - brain age
+references:
+  - type: article
+    authors:
+      - family-names: Jenkinson
+        given-names: Mark
+      - family-names: Beckmann
+        given-names: Christian F.
+      - family-names: Behrens
+        given-names: Timothy E. J.
+      - family-names: Woolrich
+        given-names: Mark W.
+      - family-names: Smith
+        given-names: Stephen M.
+    title: "FSL"
+    journal: NeuroImage
+    volume: 62
+    start: 782
+    end: 790
+    year: 2012

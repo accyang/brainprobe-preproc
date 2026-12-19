@@ -1,0 +1,5 @@
+*.sif
+*.nii
+*.nii.gz
+.stage/
+__pycache__/

@@ -1,0 +1,29 @@
+# Builds the Docker image from the recipe and runs the preflight check inside it.
+# The image is NOT published: FSL inside it may only be redistributed under the FSL licence (see NOTICE-FSL.md).
+name: build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["container/**", "bin/**", "pipelines/**", "VERSION", ".github/workflows/build.yml"]
+permissions:
+  contents: read
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Build image (not published)
+        run: docker build -f container/Dockerfile -t brainprobe-preproc:ci .
+      - name: Preflight inside the image
+        run: docker run --rm --entrypoint brainprobe-preflight brainprobe-preproc:ci
+      - name: Help, manifest and size
+        run: |
+          docker run --rm brainprobe-preproc:ci --help
+          docker run --rm --entrypoint head brainprobe-preproc:ci -n 8 /opt/brainprobe/IMAGE_MANIFEST.txt
+          docker image ls brainprobe-preproc:ci

@@ -1,0 +1,39 @@
+# BrainProbe v3 preprocessing (T1 grey matter + resting-state fMRI), slim container
+# for Apptainer / Singularity (HPC, or Linux/WSL without Docker).
+# Build from the repository root:
+#   apptainer build brainprobe-preproc_3.1.0.sif container/brainprobe-preproc.def
+# (unprivileged builds work on most systems; otherwise add --fakeroot or use sudo)
+# FSL is downloaded from FSL's own package servers during the build and remains
+# under the FSL licence (non-commercial use; see NOTICE-FSL.md). Do not publish
+# the built image unless you comply with that licence.
+Bootstrap: docker
+From: ubuntu:26.04
+
+%setup
+    # mount point for optional pre-downloaded packages (apptainer build --bind <dir>:/pkgcache ...)
+    mkdir -p "${APPTAINER_ROOTFS}/pkgcache"
+
+%files
+    . /opt/brainprobe-src
+
+%post
+    bash /opt/brainprobe-src/container/install.sh /opt/brainprobe-src
+
+%environment
+    export FSLDIR=/opt/fsl
+    export FSLOUTPUTTYPE=NIFTI_GZ
+    export PATH=/opt/brainprobe/bin:/opt/fsl/share/fsl/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    export LANG=C.UTF-8
+    export OPENBLAS_CORETYPE=Haswell
+    export BRAINPROBE_PREPROC_IMAGE=1
+
+%runscript
+    exec /opt/brainprobe/bin/brainprobe-prep "$@"
+
+%test
+    /opt/brainprobe/bin/brainprobe-preflight
+
+%labels
+    org.opencontainers.image.title brainprobe-preproc
+    org.opencontainers.image.version 3.1.0
+    org.opencontainers.image.description BrainProbe v3 T1 and resting-state fMRI preprocessing (FSL 6.0.7.22, slim)

@@ -1,0 +1,36 @@
+#!/bin/bash
+###############################################################################
+# brainprobe-dcm2nii - convert one DICOM series the way BrainProbe v3 did and
+# file it in the layout the pipelines expect.
+#
+#   brainprobe-dcm2nii t1   <DICOM_series_dir> <ID> <out_root>
+#   brainprobe-dcm2nii rest <DICOM_series_dir> <ID> <out_root>
+#
+# Runs  dcm2niix -z y -b y -f out  on the series, keeps the LARGEST .nii.gz with
+# its .json sidecar, and stores it as
+#   t1   : <out_root>/T1Img/<ID>/<ID>.nii.gz   (+ .json)
+#   rest : <out_root>/FunImg/<ID>/<ID>_resting.nii.gz + <ID>_resting.json
+# The rest sidecar matters: RepetitionTime and SliceTiming are read from it.
+###############################################################################
+set -uo pipefail
+KIND="${1:-}"; DCM="${2:-}"; ID="${3:-}"; ROOT="${4:-}"
+if [ -z "$ROOT" ] || { [ "$KIND" != t1 ] && [ "$KIND" != rest ]; }; then
+  sed -n '3,14p' "$0" | sed 's/^# \{0,1\}//'; exit 1
+fi
+case "$ID$ROOT" in *" "*) echo "ERROR: no spaces allowed in ID or output path" >&2; exit 1;; esac
+[ -d "$DCM" ] || { echo "ERROR: not a directory: $DCM" >&2; exit 1; }
+command -v dcm2niix >/dev/null || { echo "ERROR: dcm2niix not found" >&2; exit 1; }
+
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+dcm2niix -z y -b y -f out -o "$tmp" "$DCM" > "$tmp/dcm2niix.log" 2>&1 || { cat "$tmp/dcm2niix.log" >&2; exit 1; }
+big="$(ls -S "$tmp"/*.nii.gz 2>/dev/null | head -1)"
+[ -n "$big" ] || { echo "ERROR: dcm2niix produced no .nii.gz" >&2; cat "$tmp/dcm2niix.log" >&2; exit 1; }
+json="${big%.nii.gz}.json"
+
+if [ "$KIND" = t1 ]; then dst="$ROOT/T1Img/$ID"; name="$ID"; else dst="$ROOT/FunImg/$ID"; name="${ID}_resting"; fi
+mkdir -p "$dst"
+[ -e "$dst/$name.nii.gz" ] && { echo "ERROR: exists: $dst/$name.nii.gz" >&2; exit 1; }
+cp "$big" "$dst/$name.nii.gz"
+[ -f "$json" ] && cp "$json" "$dst/$name.json" || echo "WARN: no JSON sidecar written by dcm2niix" >&2
+n="$(ls "$tmp"/*.nii.gz | wc -l)"
+echo "$KIND $ID -> $dst/$name.nii.gz  (largest of $n file(s) from dcm2niix $(dcm2niix -v 2>&1 | grep -m1 -oE 'v[0-9.]+'))"

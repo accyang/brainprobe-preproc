@@ -1,0 +1,75 @@
+#!/bin/bash
+###############################################################################
+# brainprobe-preflight - check that this environment can run the BrainProbe v3
+# preprocessing and whether it matches the v3 reference environment.
+#   brainprobe-preflight            # exit 1 if a required piece is missing
+# ERROR = the pipelines cannot run.  WARN = they run, but results may not be
+# numerically identical to BrainProbe v3.
+###############################################################################
+set -uo pipefail
+nerr=0; nwarn=0
+ok()   { printf '  ok    %-26s %s\n' "$1" "$2"; }
+warn() { printf '  WARN  %-26s %s\n' "$1" "$2"; nwarn=$((nwarn+1)); }
+err()  { printf '  ERROR %-26s %s\n' "$1" "$2"; nerr=$((nerr+1)); }
+
+echo "brainprobe-preflight (brainprobe-preproc $(cat "$(dirname "$(readlink -f "$0")")/../VERSION" 2>/dev/null || echo '?'))"
+
+# FSL
+if [ -z "${FSLDIR:-}" ] || [ ! -f "$FSLDIR/etc/fslconf/fsl.sh" ]; then
+  err FSLDIR "not set or not an FSL install (install FSL 6.0.7.22, or use the container)"
+else
+  v="$(cat "$FSLDIR/etc/fslversion" 2>/dev/null | cut -d: -f1)"
+  [ "$v" = "6.0.7.22" ] && ok "FSL version" "$v" || warn "FSL version" "${v:-unknown} (v3 used 6.0.7.22; FNIRT results can differ)"
+fi
+for c in fsl_anat flirt fnirt fast bet mcflirt epi_reg applywarp fslmaths fslstats fslval fslroi \
+         slicetimer fsl_glm fslmeants slicer pngappend fsl_tsplot imcp; do
+  command -v "$c" >/dev/null 2>&1 || err "FSL command" "$c not on PATH"
+done
+[ "$nerr" = 0 ] && ok "FSL commands" "all found"
+
+# system tools that FSL scripts call silently (a missing dc changes the bet -R mask without an error)
+for c in bash dc bc awk xargs find sed grep gzip; do
+  command -v "$c" >/dev/null 2>&1 || err "system tool" "$c missing"
+done
+echo x | grep -qP 'x' 2>/dev/null && ok "grep -P" "supported" || err "grep -P" "not supported (GNU grep needed)"
+
+# Python
+if command -v python3 >/dev/null 2>&1; then
+  pv="$(python3 -c 'import sys;print(sys.version.split()[0])')"
+  case "$(command -v python3)" in "${FSLDIR:-/nonexistent}"/*) warn python3 "is FSL's own python ($pv); put the system python3 first on PATH";; esac
+  np="$(PYTHONPATH="$(python3 -m site --user-site)" python3 -c 'import numpy;print(numpy.__version__)' 2>/dev/null)"
+  nb="$(PYTHONPATH="$(python3 -m site --user-site)" python3 -c 'import nibabel;print(nibabel.__version__)' 2>/dev/null)"
+  [ -z "$np" ] && err numpy "not importable by python3"
+  [ -z "$nb" ] && err nibabel "not importable by python3"
+  if [ -n "$np" ] && [ -n "$nb" ]; then
+    [ "$np" = "2.4.6" ] && [ "$nb" = "5.4.2" ] && ok "python3 numpy nibabel" "$pv / $np / $nb" \
+      || warn "python3 numpy nibabel" "$pv / $np / $nb (v3 used numpy 2.4.6, nibabel 5.4.2)"
+  fi
+else
+  err python3 "not found"
+fi
+
+# dcm2niix (only needed for brainprobe-dcm2nii)
+if command -v dcm2niix >/dev/null 2>&1; then
+  dv="$(dcm2niix -v 2>&1 | grep -m1 -oE 'v[0-9.]+')"
+  [ "$dv" = "v1.0.20260724" ] && ok dcm2niix "$dv" || warn dcm2niix "${dv:-?} (v3 used v1.0.20260724)"
+else
+  warn dcm2niix "not found (only needed to convert DICOM)"
+fi
+
+# CPU / BLAS: v3 was produced on an AVX2 CPU using OpenBLAS Haswell kernels
+grep -qw avx2 /proc/cpuinfo 2>/dev/null && ok "CPU AVX2" "yes" || err "CPU AVX2" "no (x86-64 CPU with AVX2 required)"
+[ "${OPENBLAS_CORETYPE:-}" = "Haswell" ] && ok OPENBLAS_CORETYPE Haswell \
+  || warn OPENBLAS_CORETYPE "${OPENBLAS_CORETYPE:-unset} (set to Haswell to match v3)"
+
+# resources
+cores="$(nproc 2>/dev/null || echo 1)"
+mem="$(awk '/MemAvailable/{printf "%d", $2/1048576}' /proc/meminfo 2>/dev/null)"
+ok "CPU cores / free RAM" "$cores cores, ${mem:-?} GB (about 4 GB per subject in parallel)"
+[ -n "${mem:-}" ] && [ "$mem" -lt 4 ] && warn RAM "less than 4 GB available"
+
+[ -n "${BRAINPROBE_PREPROC_IMAGE:-}" ] && [ -f /opt/brainprobe/IMAGE_MANIFEST.txt ] && \
+  ok container "$(head -2 /opt/brainprobe/IMAGE_MANIFEST.txt | tr '\n' ' ')"
+
+echo "preflight: $nerr error(s), $nwarn warning(s)"
+[ "$nerr" = 0 ]
