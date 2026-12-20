@@ -150,8 +150,9 @@ models: scanner and site effects remain.
 
 The BrainProbe scripts in this repository are licensed under the
 [PolyForm Noncommercial License 1.0.0](LICENSE): free for any non-commercial purpose, including use by
-universities, hospitals and other public research or health organisations. Commercial use needs a separate
-licence from the authors. Copies must keep the licence and its `Required Notice:` line.
+universities, hospitals and other public research or health organisations. The copyright holders are National
+Yang Ming Chiao Tung University and Taipei Veterans General Hospital; commercial use needs a separate licence
+from them. Copies must keep the licence and its `Required Notice:` line.
 FSL keeps its own non-commercial licence and is not distributed here; see [NOTICE-FSL.md](NOTICE-FSL.md).
 
 ## Citation
