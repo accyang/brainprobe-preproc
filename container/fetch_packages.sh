@@ -1,14 +1,17 @@
 #!/bin/bash
 ###############################################################################
-# fetch_packages.sh - download the packages of the slim FSL environment
-# beforehand, one at a time with retries, and check each against its md5.
-# Use it when the container build fails on slow or dropped connections to
-# FSL's package server; then build with the folder mounted at /pkgcache:
+# fetch_packages.sh - download the packages of the slim FSL environment one
+# at a time with retries, and check each against its md5. Files already in the
+# folder with the right md5 are skipped, so an interrupted run can be resumed.
+#
+# The container build runs this itself (install.sh). Run it yourself to
+# download the packages beforehand, for example for a build node without
+# internet access or for several builds, and mount the folder at /pkgcache:
 #
 #   bash container/fetch_packages.sh ~/bp_pkgcache
 #   apptainer build --bind ~/bp_pkgcache:/pkgcache brainprobe-preproc_3.1.0.sif container/brainprobe-preproc.def
 #
-# The files come from the same URLs as in the normal build; nothing else changes.
+# The files come from the URLs in fsl_slim_explicit.txt; nothing else changes.
 ###############################################################################
 set -uo pipefail
 DIR="${1:?usage: fetch_packages.sh <download folder>}"

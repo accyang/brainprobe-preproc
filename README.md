@@ -47,8 +47,10 @@ docker build -f container/Dockerfile -t brainprobe-preproc:3.1.0 .
 apptainer build brainprobe-preproc_3.1.0.sif container/brainprobe-preproc.def
 ```
 
-If the build stops on dropped connections to FSL's package server, download the packages first (one at a time,
-with retries and md5 checks) and mount them into the Apptainer build:
+The build downloads the FSL packages one at a time with retries and md5 checks, because FSL's package server
+drops many connections on some networks; expect 10 to 30 minutes. To download them beforehand (for example for
+a build node without internet access, or for several builds), fetch them once and mount them into the
+Apptainer build:
 
 ```bash
 bash container/fetch_packages.sh ~/bp_pkgcache
@@ -146,7 +148,10 @@ models: scanner and site effects remain.
 
 ## Licence
 
-The BrainProbe scripts in this repository: see [LICENSE](LICENSE) (non-commercial use).
+The BrainProbe scripts in this repository are licensed under the
+[PolyForm Noncommercial License 1.0.0](LICENSE): free for any non-commercial purpose, including use by
+universities, hospitals and other public research or health organisations. Commercial use needs a separate
+licence from the authors. Copies must keep the licence and its `Required Notice:` line.
 FSL keeps its own non-commercial licence and is not distributed here; see [NOTICE-FSL.md](NOTICE-FSL.md).
 
 ## Citation

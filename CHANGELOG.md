@@ -16,8 +16,10 @@ Added
   use (md5-pinned subset of the v3 install), Python 3.14 with numpy 2.4.6 and nibabel 5.4.2, dcm2niix
   v1.0.20260724, `OPENBLAS_CORETYPE=Haswell`.
 - `tests/compare_outputs.py`: voxel-level comparison of two runs.
-- `container/fetch_packages.sh`: download the FSL packages beforehand with retries and md5 checks, for networks
-  where FSL's package server drops connections; the Apptainer build installs them from `/pkgcache`.
+- `container/fetch_packages.sh`: downloads the FSL packages one at a time with retries and md5 checks, because
+  FSL's package server drops connections on some networks. The container build runs it before installing from
+  the local files; run it beforehand and mount the folder at `/pkgcache` to build without downloading.
+- `LICENSE`: PolyForm Noncommercial License 1.0.0.
 - Verified: the image reproduces the stored v3 outputs byte for byte on two reference subjects (README).
 
 Changed

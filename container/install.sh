@@ -11,7 +11,8 @@
 #      the exact versions used for BrainProbe v3)
 #   3. the slim FSL 6.0.7.22 environment from the md5-pinned explicit list
 #      (packages are downloaded from FSL's and conda-forge's own servers at
-#      build time; this repository does not redistribute FSL)
+#      build time, one at a time with retries; this repository does not
+#      redistribute FSL)
 #   4. FSL command wrappers in $FSLDIR/share/fsl/bin (as a normal FSL install)
 #   5. the BrainProbe scripts in /opt/brainprobe
 ###############################################################################
@@ -46,24 +47,28 @@ remote_max_retries: 10
 remote_backoff_factor: 3
 remote_connect_timeout_secs: 60
 EOF
-# optional: package files downloaded beforehand (see container/fetch_packages.sh), mounted at /pkgcache.
-# Each package found there is installed from the local file instead of its URL; the md5 is still checked.
-LIST="$SRC/container/fsl_slim_explicit.txt"
+# The package files are downloaded first, one at a time with retries and md5 checks
+# (container/fetch_packages.sh), and then installed from the local files. FSL's package server
+# drops many connections on some networks, which makes micromamba's own parallel download fail.
+# Files already in /pkgcache (downloaded beforehand and mounted at build time, see README) are
+# used instead of downloading them again; their md5 is checked as well.
+PKGDIR=/tmp/fsl_pkgs
+mkdir -p "$PKGDIR"
 if [ -d /pkgcache ]; then
-  nloc=0
-  while IFS= read -r line; do
-    case "$line" in
-      http*) u="${line%%#*}"; f="/pkgcache/${u##*/}"
-             if [ -f "$f" ]; then line="file://$f#${line##*#}"; nloc=$((nloc+1)); fi;;
-    esac
-    printf '%s\n' "$line"
-  done < "$LIST" > /tmp/fsl_explicit_local.txt
-  LIST=/tmp/fsl_explicit_local.txt
-  echo "packages taken from /pkgcache: $nloc of $(grep -c '^http' "$SRC/container/fsl_slim_explicit.txt")"
+  for f in /pkgcache/*; do [ -f "$f" ] && ln -sf "$f" "$PKGDIR/"; done
+  echo "package files found in /pkgcache: $(find "$PKGDIR" -type l | wc -l)"
 fi
+bash "$SRC/container/fetch_packages.sh" "$PKGDIR"
+LIST=/tmp/fsl_explicit_local.txt
+while IFS= read -r line; do
+  case "$line" in
+    http*) u="${line%%#*}"; line="file://$PKGDIR/${u##*/}#${line##*#}";;
+  esac
+  printf '%s\n' "$line"
+done < "$SRC/container/fsl_slim_explicit.txt" > "$LIST"
 micromamba create -y --rc-file /opt/micromamba/.mambarc -p "$FSLDIR" --file "$LIST"
 micromamba clean -a -y
-rm -rf /opt/micromamba/pkgs
+rm -rf /opt/micromamba/pkgs "$PKGDIR" "$LIST"
 # written by FSL's own installer (not by any package); FSL scripts test for it
 printf '6.0.7.22' > "$FSLDIR/etc/fslversion"
 
