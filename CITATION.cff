@@ -2,6 +2,7 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it as below, and cite FSL (Jenkinson et al., NeuroImage 2012)."
 title: "brainprobe-preproc: BrainProbe v3 T1 and resting-state fMRI preprocessing"
 version: 3.1.0
+date-released: 2026-12-20
 authors:
   - family-names: Yang
     given-names: Albert

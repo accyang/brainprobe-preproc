@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.1.0 (unreleased)
+## 3.1.0 (20 December 2026)
 
 Packaging release. **The image-processing steps are unchanged from v3**: `t1fslprep.sh`, `rsfmri_batch.sh` and
 `acompcor.py` are byte-identical to the v3 production scripts, and `rsfmri_fslprep.sh` differs only in one line
